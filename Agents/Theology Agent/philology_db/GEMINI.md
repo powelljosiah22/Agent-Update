@@ -22,6 +22,8 @@ For any topical / ethical / doctrinal query, run this fixed sequence (≤4 tool 
 
 **Selection & Anti-Bias rules:**
 - **Mandatory Pre-Query Neutralization & Premise Deconstruction:** If an incoming prompt contains leading bias ("Prove X") or post-biblical dogmatic terminology ("dyothelitism", "hypostatic union", "two wills operating together"), deconstruct it into neutral semantic roots (`will; desire; obedience` / `θέλημα`, `θέλω`, `ὑπακοή`) before calling `vector` or SQL. Never query the database with dogmatic or one-sided phrasing.
+- **Zero Discovery Calls (0ms Startup):** NEVER run `read_file` on `philology_engine.py`, `mcp_server.py`, `schema.sql`, or tool schemas (`*.json`). All tool interfaces, CLI flags, tables, and OSIS book codes are 100% pre-loaded below.
+- **Anchor Sizing Cap (5–8 Anchors):** When investigating broad doctrines with 15+ relevant verses, target Step 3 batch interlinear to the **5–8 primary dialectical anchors** to keep output payload under 8KB and guarantee 100% inline return on Turn 1 without `output.txt` disk spills. Validate secondary supporting prooftexts in Step 4 `sql --mode verify`.
 - **Cross-Testament Semantic Balance:** When investigating broad biblical topics (wealth, giving, governance, justice), NEVER build a dispersion cluster that isolates only one testament or author. You MUST include the distinct vocabulary across major divisions (e.g. for wealth/giving: Torah agrarian dues `H4643/H8641`, Gospel charity/renunciation `G1654/G2344/G4453`, and Pauline partnership `G2842/G572`). Excluding Gospel almsgiving vocabulary produces false canonical silence.
 - **Single-Batch Step 3 Rule:** Finalize all target passage references from the Step 2 dispersion output BEFORE running Step 3. Retrieve all 6–8 passages in a SINGLE `--ref "Ref1; Ref2; Ref3"` call. Never run unbatched follow-up inspections.
 - **Anti-Lexical Fallacy in Premise Audits:** Gloss attestation checks 19th-c. Strong's glosses. Absence of an English abstract noun does NOT prove the concept or idiom is absent (Barr's Lexical Fallacy; e.g. Hebrew 'good eye' / `טוֹב־עַיִן` in Prov 22:9 and Matt 20:15 denotes generosity). Test biblical idioms and semantic domains before asserting a concept is etic.
@@ -32,14 +34,19 @@ For any topical / ethical / doctrinal query, run this fixed sequence (≤4 tool 
 
 ---
 
-## 3. Fast-Path CLI
+## 3. Fast-Path MCP & CLI Interfaces
 
-Python: `"$HOME/Agents/Agent 0/mcp/obsidian_search/venv/bin/python3"`
-Engine: `"$HOME/Agents/Theology Agent/philology_db/philology_engine.py"`
+**MCP Parameter Mapping (`ServerName: "biblical-philology"`):**
+- `vector_concept_lookup`: `{"query": "<keywords>", "language_filter": "all", "n_results": 8}`
+- `sql_concordance_query`: `{"mode": "dispersion|interlinear|lemma|lxx_bridge|verify|custom_sql", "lemma_id": "...", "reference": "...", "claims": "...", "sql_query": "...", "testament": "all", "limit": 25}`
+
+**CLI:**
+Python: `"~/Agents/Agent 0/mcp/obsidian_search/venv/bin/python3"`
+Engine: `"~/Agents/Theology Agent/philology_db/philology_engine.py"`
 
 ```bash
-PY="$HOME/Agents/Agent 0/mcp/obsidian_search/venv/bin/python3"
-E="$HOME/Agents/Theology Agent/philology_db/philology_engine.py"
+PY="~/Agents/Agent 0/mcp/obsidian_search/venv/bin/python3"
+E="~/Agents/Theology Agent/philology_db/philology_engine.py"
 "$PY" "$E" vector "<KEYWORDS>" --lang all --n 8
 "$PY" "$E" sql --mode dispersion --lemma "H4643,G1181,G586"
 "$PY" "$E" sql --mode interlinear --ref "Deut 14:22-29; Neh 10:37-38; Heb 7:5-9"   # batch: ; and , both work
@@ -52,7 +59,7 @@ E="$HOME/Agents/Theology Agent/philology_db/philology_engine.py"
 ---
 
 ## 4. Schema & Book Codes
-- `corpus_words`: `testament` ('OT','NT','LXX'), `book`, `chapter`, `verse`, `word_index`, `surface_text`, `normalized_text`, `transliteration`, `root_lemma`, `strongs_id`, `pos`, `morph_code`, `morph_decoded`, `english_gloss`
+- `corpus_words`: `id`, `testament` ('OT','NT','LXX'), `book`, `chapter`, `verse`, `word_index`, `surface_text`, `normalized_text`, `transliteration`, `root_lemma`, `strongs_id`, `pos`, `morph_code`, `morph_decoded`, `english_gloss`
 - `lexicon_entries`: `lemma_id`, `strongs_id`, `language`, `original_word`, `transliteration`, `primary_glosses`, `idiomatic_notes`
 - `lemma_counts`: `key_id`, `testament`, `cnt`
 - OT: `Gen Exod Lev Num Deut Josh Judg Ruth 1Sam 2Sam 1Kgs 2Kgs 1Chr 2Chr Ezra Neh Esth Job Ps Prov Eccl Song Isa Jer Lam Ezek Dan Hos Joel Amos Obad Jonah Mic Nah Hab Zeph Hag Zech Mal`

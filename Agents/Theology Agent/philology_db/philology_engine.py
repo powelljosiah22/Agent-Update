@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import json
+import time
 import sqlite3
 import argparse
 import unicodedata
@@ -95,9 +96,12 @@ BOOK_ALIASES = {
 }
 
 
-def get_conn() -> sqlite3.Connection:
+def get_conn(timeout_sec: float = 8.0) -> sqlite3.Connection:
     conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
+    if timeout_sec and timeout_sec > 0:
+        deadline = time.monotonic() + timeout_sec
+        conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10000)
     return conn
 
 
@@ -120,6 +124,24 @@ BOOK_TO_GENRE = {b: g for g, bs in GENRES.items() for b in bs}
 GENRE_NOTE = "*(Genre scheme: Protestant ordering — Daniel & Lamentations counted as Prophets; Tanakh places them in Ketuvim.)*"
 
 _BOOK_TOTALS = None
+_CHROMA_CLIENT = None
+_CHROMA_COLL = None
+
+
+def _get_chroma_collection():
+    """Lazily initialize and cache the ChromaDB collection for persistent callers."""
+    global _CHROMA_CLIENT, _CHROMA_COLL
+    if _CHROMA_COLL is not None:
+        return _CHROMA_COLL
+    if not os.path.exists(CHROMA_PATH):
+        return None
+    import chromadb
+    from chromadb.utils import embedding_functions
+
+    _CHROMA_CLIENT = chromadb.PersistentClient(path=CHROMA_PATH)
+    emb_fn = embedding_functions.DefaultEmbeddingFunction()
+    _CHROMA_COLL = _CHROMA_CLIENT.get_collection(name="biblical_lexicon", embedding_function=emb_fn)
+    return _CHROMA_COLL
 
 
 def book_totals(conn) -> dict:
@@ -395,9 +417,6 @@ def vector_concept_lookup(query: str, language_filter: str = "all", n_results: i
     Combines ChromaDB semantic vector search with exact/substring SQL lexical matching
     and returns candidate Hebrew, Aramaic, and Greek root_lemma IDs with corpus occurrence counts.
     """
-    import chromadb
-    from chromadb.utils import embedding_functions
-
     conn = get_conn()
     cur = conn.cursor()
 
@@ -514,32 +533,27 @@ def vector_concept_lookup(query: str, language_filter: str = "all", n_results: i
 
     # 3. ChromaDB semantic vector search (if collection has entries)
     try:
-        if os.path.exists(CHROMA_PATH):
-            import chromadb
-            from chromadb.utils import embedding_functions
-            client = chromadb.PersistentClient(path=CHROMA_PATH)
-            emb_fn = embedding_functions.DefaultEmbeddingFunction()
-            coll = client.get_collection(name="biblical_lexicon", embedding_function=emb_fn)
-            if coll.count() > 0:
-                where_filter = None
-                if language_filter and language_filter.lower() in ("hebrew", "aramaic", "greek"):
-                    where_filter = {"language": language_filter.capitalize()}
-                facets = [f.strip() for f in re.split(r"[;|]", query) if f.strip()]
-                if not facets:
-                    facets = [query]
-                res = coll.query(query_texts=facets, n_results=max(n_results * 2, 12), where=where_filter)
-                if res and res.get("metadatas"):
-                    for facet_meta, facet_dist in zip(res["metadatas"], res["distances"]):
-                        for rank, (meta, dist) in enumerate(zip(facet_meta, facet_dist)):
-                            lid = meta["lemma_id"]
-                            vec_score = max(0.0, 18.0 * (1.0 - float(dist))) + max(0.0, 8.0 - rank * 0.5)
-                            if lid in candidates:
-                                candidates[lid]["score"] += vec_score
-                            else:
-                                cur.execute("SELECT * FROM lexicon_entries WHERE lemma_id = ?", (lid,))
-                                r = cur.fetchone()
-                                if r:
-                                    candidates[lid] = {"row": dict(r), "score": vec_score, "source": "vector"}
+        coll = _get_chroma_collection()
+        if coll is not None and coll.count() > 0:
+            where_filter = None
+            if language_filter and language_filter.lower() in ("hebrew", "aramaic", "greek"):
+                where_filter = {"language": language_filter.capitalize()}
+            facets = [f.strip() for f in re.split(r"[;|]", query) if f.strip()]
+            if not facets:
+                facets = [query]
+            res = coll.query(query_texts=facets, n_results=max(n_results * 2, 12), where=where_filter)
+            if res and res.get("metadatas"):
+                for facet_meta, facet_dist in zip(res["metadatas"], res["distances"]):
+                    for rank, (meta, dist) in enumerate(zip(facet_meta, facet_dist)):
+                        lid = meta["lemma_id"]
+                        vec_score = max(0.0, 18.0 * (1.0 - float(dist))) + max(0.0, 8.0 - rank * 0.5)
+                        if lid in candidates:
+                            candidates[lid]["score"] += vec_score
+                        else:
+                            cur.execute("SELECT * FROM lexicon_entries WHERE lemma_id = ?", (lid,))
+                            r = cur.fetchone()
+                            if r:
+                                candidates[lid] = {"row": dict(r), "score": vec_score, "source": "vector"}
     except Exception:
         pass
 
@@ -976,8 +990,17 @@ def query_custom_sql(conn: sqlite3.Connection, sql_query: str, limit: int = 50) 
     if not re.match(r"^(SELECT|WITH)\b", sql_clean, flags=re.IGNORECASE):
         return "Error: Only read-only `SELECT` or `WITH` queries are permitted."
     cur = conn.cursor()
-    cur.execute(sql_clean)
-    rows = cur.fetchall()
+    try:
+        cur.execute(sql_clean)
+        rows = cur.fetchall()
+    except sqlite3.OperationalError as e:
+        if "interrupted" in str(e).lower():
+            return (
+                "Error: SQL query exceeded the 8s execution timeout and was aborted. "
+                "Simplify the query, avoid unindexed cross-joins, or filter early by "
+                "`strongs_id`, `root_lemma`, or `(book, chapter, verse)`."
+            )
+        return f"SQL Error: {e}"
     if not rows:
         return "Query returned 0 rows."
     cols = rows[0].keys()
@@ -1003,17 +1026,24 @@ def sql_concordance_query(
     try:
         m = mode.lower().strip()
         if m == "interlinear":
+            if not reference.strip():
+                return "Error: mode='interlinear' requires a non-empty 'reference' (e.g. 'Gen 18:1-3; Eph 2:8-9')."
             return query_interlinear(conn, reference, testament)
-        elif m == "lemma":
-            return query_lemma_concordance(conn, lemma_id, testament, limit)
-        elif m == "lxx_bridge":
-            return query_lxx_bridge(conn, lemma_id, limit)
+        elif m in ("lemma", "lxx_bridge", "dispersion"):
+            if not lemma_id.strip():
+                return f"Error: mode='{m}' requires a non-empty 'lemma_id' (e.g. 'H4397,G32')."
+            if m == "lemma":
+                return query_lemma_concordance(conn, lemma_id, testament, limit)
+            if m == "lxx_bridge":
+                return query_lxx_bridge(conn, lemma_id, limit)
+            return genre_dispersion(conn, [l for l in re.split(r"[;,]+", lemma_id) if l.strip()])
         elif m == "custom_sql":
             return query_custom_sql(conn, sql_query, limit)
-        elif m == "dispersion":
-            return genre_dispersion(conn, [l for l in re.split(r"[;,]+", lemma_id) if l.strip()])
         elif m == "verify":
-            return verify_claims(conn, sql_query or reference)
+            claims_str = (sql_query or reference).strip()
+            if not claims_str:
+                return "Error: mode='verify' requires 'claims' (e.g. 'Eph 2:8=χάρις; Eph 2:9=ἔργον')."
+            return verify_claims(conn, claims_str)
         else:
             return f"Unknown mode '{mode}'. Valid modes: 'interlinear', 'lemma', 'lxx_bridge', 'custom_sql', 'dispersion', 'verify'."
     finally:

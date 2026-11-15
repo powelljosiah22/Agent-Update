@@ -5,9 +5,21 @@ Exposes:
   1. vector_concept_lookup
   2. sql_concordance_query
 """
+import os
 import sys
 import json
-from philology_engine import vector_concept_lookup, sql_concordance_query
+import importlib
+import philology_engine
+
+_ENGINE_MTIME = os.path.getmtime(philology_engine.__file__)
+
+
+def _maybe_reload_engine():
+    global _ENGINE_MTIME
+    mtime = os.path.getmtime(philology_engine.__file__)
+    if mtime != _ENGINE_MTIME:
+        importlib.reload(philology_engine)
+        _ENGINE_MTIME = mtime
 
 
 def send_response(response_dict):
@@ -74,22 +86,31 @@ def handle_tools_list(req_id):
 
 def handle_tools_call(req_id, params):
     name = params.get("name")
-    args = params.get("arguments", {})
+    args = params.get("arguments") or {}
     try:
+        _maybe_reload_engine()
         if name == "vector_concept_lookup":
-            out = vector_concept_lookup(
-                query=args.get("query", ""),
-                language_filter=args.get("language_filter", "all"),
-                n_results=int(args.get("n_results", 8)),
+            out = philology_engine.vector_concept_lookup(
+                query=args.get("query") or args.get("concept") or args.get("q") or "",
+                language_filter=args.get("language_filter") or args.get("lang") or "all",
+                n_results=int(args.get("n_results") or args.get("n") or 8),
             )
         elif name == "sql_concordance_query":
-            out = sql_concordance_query(
-                mode=args.get("mode", "interlinear"),
-                reference=args.get("reference", ""),
-                lemma_id=args.get("lemma_id", ""),
-                sql_query=args.get("claims") or args.get("sql_query") or args.get("reference", ""),
-                testament=args.get("testament", "all"),
-                limit=int(args.get("limit", 25)),
+            mode = (args.get("mode") or "interlinear").lower().strip()
+            reference = args.get("reference") or args.get("ref") or args.get("verse_ref") or ""
+            lemma_id = args.get("lemma_id") or args.get("lemma") or args.get("lemmas") or args.get("target") or ""
+            sql_query = args.get("claims") or args.get("sql_query") or args.get("query") or args.get("sql") or reference
+            if mode == "dispersion" and not lemma_id and sql_query:
+                lemma_id = sql_query
+            elif mode == "interlinear" and not reference and sql_query:
+                reference = sql_query
+            out = philology_engine.sql_concordance_query(
+                mode=mode,
+                reference=reference,
+                lemma_id=lemma_id,
+                sql_query=sql_query,
+                testament=args.get("testament") or "all",
+                limit=int(args.get("limit") or 25),
             )
         else:
             send_response({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}})
