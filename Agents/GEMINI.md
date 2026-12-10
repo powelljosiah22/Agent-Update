@@ -37,6 +37,7 @@ All agents across all workspaces must strictly follow the Subagent Querying Prot
    - *Category C (Christian Liberty / Adiaphora):* Institutional efficiency and transparency without binding consciences.
 4. **Epistemic Isolation & Query Rewriting for `biblical_philologist`:** Caller agents MUST actively strip dogmatic bias and systematic jargon, passing ONLY the neutral concept, passage reference, or textual claim to test. In addition, the Philology Engine enforces an automatic **Pre-Query Neutralization & Premise Deconstruction Firewall** on all incoming queries. NEVER leak `memory.md`, `context.md`, political candidate preferences, or theological systematic assumptions.
 5. **Neutral Dispatch to `theology_philosophical_agent`:** Provide verified facts and philological findings, but NEVER pass Agent 0's pre-determined recommendation. Demand steelmanned counter-arguments and a self-interest/stakeholder audit.
+6. **Subagent Model Routing (Standing Directive):** Follow §6 of `subagent_querying_protocol.md` when passing `Model` to `invoke_subagent`: `flash` for `memory_manager`, `browser`, `biblical_philologist` (routine), and `research`; `inherit` (escalating to `pro` for hard exam prep/modeling/Mode 3 dossiers) for `academic_tutor`, `financial_coach`, and `knowledge_librarian_v2`; `pro` for `theology_philosophical_agent`.
 
 ---
 

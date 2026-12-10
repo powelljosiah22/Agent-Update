@@ -423,6 +423,96 @@ def extract_text_from_xlsx(xlsx_path):
         return None
 
 
+def extract_text_from_gworkspace(gfile_path):
+    """Export .gdoc, .gsheet, or .gslides pointer files via gdrive CLI (or portable OAuth fallback)."""
+    import json
+    import subprocess
+    import tempfile
+    import urllib.request
+    import urllib.parse
+
+    try:
+        with open(gfile_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        doc_id = data.get("doc_id")
+        email = data.get("email") or os.environ.get("USER_EMAIL", "")
+        if not doc_id:
+            print(f"  [GWorkspace] No doc_id found in {gfile_path}")
+            return None
+    except Exception as e:
+        print(f"  [GWorkspace] Failed reading pointer file {gfile_path}: {e}")
+        return None
+
+    ext = os.path.splitext(gfile_path)[1].lower()
+    fmt = "md" if ext == ".gdoc" else ("csv" if ext == ".gsheet" else "txt")
+
+    gdrive_bin = shutil.which("gdrive")
+    if gdrive_bin:
+        tmp_fd, tmp_out = tempfile.mkstemp(suffix=f".{fmt}")
+        os.close(tmp_fd)
+        try:
+            os.remove(tmp_out)
+            res = subprocess.run(
+                [gdrive_bin, "readonly", "export", doc_id, tmp_out, "--format", fmt],
+                capture_output=True, text=True, timeout=30
+            )
+            if res.returncode == 0 and os.path.exists(tmp_out):
+                with open(tmp_out, "r", encoding="utf-8", errors="ignore") as tf:
+                    raw = tf.read().strip()
+                if raw:
+                    if fmt == "csv":
+                        import csv, io
+                        reader = csv.reader(io.StringIO(raw))
+                        lines = []
+                        for i, row in enumerate(reader):
+                            cells = [c.replace("\n", " ").strip() for c in row]
+                            lines.append("| " + " | ".join(cells) + " |")
+                            if i == 0:
+                                lines.append("|" + "|".join(["---"] * len(cells)) + "|")
+                        return "\n".join(lines)
+                    return raw
+            else:
+                print(f"  [GWorkspace] gdrive export returned {res.returncode}: {(res.stderr or res.stdout).strip()[:200]}")
+        except Exception as e:
+            print(f"  [GWorkspace] gdrive CLI export failed for {doc_id}: {e}")
+        finally:
+            if os.path.exists(tmp_out):
+                try:
+                    os.remove(tmp_out)
+                except Exception:
+                    pass
+
+    creds_dir = os.path.expanduser(os.environ.get("GOOGLE_CREDS_DIR", os.path.join(AGENT0_DIR, "credentials")))
+    token_file = os.path.join(creds_dir, f".oauth2.{email}.json") if email else ""
+    gauth_file = os.path.join(creds_dir, "gauth.json")
+    if email and os.path.exists(token_file) and os.path.exists(gauth_file):
+        try:
+            with open(token_file, "r", encoding="utf-8") as f:
+                token_data = json.load(f)
+            with open(gauth_file, "r", encoding="utf-8") as f:
+                raw_gauth = json.load(f)
+                gauth_data = raw_gauth.get("installed") or raw_gauth.get("web") or {}
+            post_data = urllib.parse.urlencode({
+                "client_id": gauth_data["client_id"],
+                "client_secret": gauth_data["client_secret"],
+                "refresh_token": token_data.get("refresh_token"),
+                "grant_type": "refresh_token",
+            }).encode("utf-8")
+            req = urllib.request.Request("https://oauth2.googleapis.com/token", data=post_data)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                access_token = json.loads(resp.read().decode("utf-8"))["access_token"]
+            mime = "text/plain" if ext != ".gsheet" else "text/csv"
+            export_url = f"https://www.googleapis.com/drive/v3/files/{doc_id}/export?mimeType={mime}"
+            req_export = urllib.request.Request(export_url, headers={"Authorization": f"Bearer {access_token}"})
+            with urllib.request.urlopen(req_export, timeout=15) as resp:
+                return resp.read().decode("utf-8").strip()
+        except Exception as e:
+            print(f"  [GWorkspace] OAuth fallback failed for {gfile_path}: {e}")
+
+    print(f"  [GWorkspace] Unable to export {os.path.basename(gfile_path)} in headless mode (no active gdrive CLI or local OAuth token).")
+    return None
+
+
 def extract_text_from_image(image_path):
     import time
     if not client:
@@ -433,7 +523,8 @@ def extract_text_from_image(image_path):
             image_bytes = f.read()
 
         ext = image_path.lower().split(".")[-1]
-        mime_type = f"image/{'jpeg' if ext == 'jpg' else ext}"
+        mime_map = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "heic": "image/heic"}
+        mime_type = mime_map.get(ext, f"image/{ext}")
 
         prompt = (
             "Extract all text from this image verbatim. Do NOT summarize. Preserve the visual structure using Markdown formatting (headings, lists, bold, tables). "
@@ -545,6 +636,14 @@ def _clear_failure(file_path):
         _save_failures(data)
 
 
+SUPPORTED_RAW_EXTENSIONS = (
+    ".pptx", ".pdf", ".docx", ".xlsx", ".csv", ".txt", ".md",
+    ".jpg", ".jpeg", ".png", ".webp", ".heic",
+    ".gdoc", ".gsheet", ".gslides",
+)
+IMAGE_RAW_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".heic")
+
+
 def process_pipeline():
     if not os.path.exists(PIPELINE_DIR):
         print(f"Pipeline directory not found: {PIPELINE_DIR}")
@@ -557,11 +656,14 @@ def process_pipeline():
         basename = os.path.basename(root)
         if basename.startswith("1_"):
             for file in files:
-                if not file.startswith(".") and file.lower().endswith((".pptx", ".pdf", ".docx", ".xlsx", ".csv", ".txt", ".md", ".jpg", ".jpeg", ".png")):
-                    all_files.append(os.path.join(root, file))
+                if file.startswith(".") or file.endswith(".tmp"):
+                    continue
+                full_p = os.path.join(root, file)
+                if os.path.isfile(full_p):
+                    all_files.append(full_p)
 
-    # Process fast local documents (.pdf, .docx, .xlsx, .csv, .txt, .md, .pptx) BEFORE slow image OCR (.jpg/.png)
-    all_files.sort(key=lambda p: (1 if p.lower().endswith((".jpg", ".jpeg", ".png")) else 0, p))
+    # Process fast local documents BEFORE slow image OCR
+    all_files.sort(key=lambda p: (1 if p.lower().endswith(IMAGE_RAW_EXTENSIONS) else 0, p))
 
     new_conversions = 0
 
@@ -569,6 +671,16 @@ def process_pipeline():
         filename = os.path.basename(file_path)
         class_folder = os.path.dirname(os.path.dirname(file_path))
         course_name = os.path.basename(class_folder)
+
+        if not filename.lower().endswith(SUPPORTED_RAW_EXTENSIONS):
+            review_dir = os.path.join(class_folder, "4_Needs_Review")
+            os.makedirs(review_dir, exist_ok=True)
+            try:
+                shutil.move(file_path, os.path.join(review_dir, filename))
+                print(f" -> QUARANTINED unsupported file format: {course_name}/4_Needs_Review/{filename}")
+            except Exception as e:
+                print(f" -> Failed to quarantine unsupported file {file_path}: {e}")
+            continue
 
         # Support either 2_Parsed_MD or existing 2_Parsed_Markdown
         parsed_dir = os.path.join(class_folder, "2_Parsed_MD")
@@ -608,8 +720,10 @@ def process_pipeline():
                         content = "\n".join(table_lines)
                 except Exception as e:
                     print(f"Error parsing {file_path}: {e}")
-            elif file_path.lower().endswith((".jpg", ".jpeg", ".png")):
+            elif file_path.lower().endswith(IMAGE_RAW_EXTENSIONS):
                 content = extract_text_from_image(file_path)
+            elif file_path.lower().endswith((".gdoc", ".gsheet", ".gslides")):
+                content = extract_text_from_gworkspace(file_path)
             elif file_path.lower().endswith((".txt", ".md")):
                 try:
                     with open(file_path, "r", encoding="utf-8", errors="ignore") as f:

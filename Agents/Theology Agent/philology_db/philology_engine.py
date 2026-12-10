@@ -758,12 +758,74 @@ def _query_single_interlinear(conn: sqlite3.Connection, book: str, ch: int, v_st
     return "\n".join(out)
 
 
-def query_interlinear(conn: sqlite3.Connection, reference: str, testament: str = "all") -> str:
+def _format_pericope_window(conn: sqlite3.Connection, book: str, ch: int, v_start: int, v_end: int, window: int = 5, testament: str = "all") -> str:
+    """Compact surrounding discourse frame (±window verses in the same chapter) using content-word glosses."""
+    win = max(1, min(12, int(window)))
+    lo = max(1, v_start - win)
+    hi = v_end + win
+    t_filter = "AND cw.testament = ?" if testament and testament.upper() in ("OT", "NT", "LXX") else "AND cw.testament IN ('OT', 'NT')"
+    params = [book, ch, lo, hi] + ([testament.upper()] if testament and testament.upper() in ("OT", "NT", "LXX") else [])
+
+    rows = conn.execute(
+        f"""
+        SELECT cw.testament, cw.book, cw.chapter, cw.verse, cw.word_index,
+               cw.surface_text, cw.root_lemma, cw.pos, cw.english_gloss, le.primary_glosses
+        FROM corpus_words cw
+        LEFT JOIN lexicon_entries le ON cw.root_lemma = le.lemma_id
+        WHERE cw.book = ? AND cw.chapter = ? AND cw.verse BETWEEN ? AND ? {t_filter}
+        ORDER BY cw.verse ASC, cw.word_index ASC
+        """,
+        params,
+    ).fetchall()
+    if not rows:
+        return f"No pericope context found for `{book} {ch}:{lo}-{hi}`."
+
+    grouped = {}
+    for r in rows:
+        grouped.setdefault((r["testament"], r["verse"]), []).append(r)
+
+    verses = sorted(grouped.keys(), key=lambda x: x[1])
+    actual_lo, actual_hi = verses[0][1], verses[-1][1]
+    out = [f"#### Discourse Context Window: `{book} {ch}:{actual_lo}-{actual_hi}` (anchor `{v_start}" + (f"-{v_end}`)" if v_end != v_start and v_end < 900 else "`)")]
+    for test, v in verses:
+        w_rows = grouped[(test, v)]
+        gloss_parts = []
+        for r in w_rows:
+            g = (r["english_gloss"] or (core_gloss(r["primary_glosses"]).split(",")[0] if r["primary_glosses"] else "")).strip()
+            if not g:
+                continue
+            gloss_parts.append(g.split(",")[0][:22])
+        line_text = " ".join(gloss_parts[:28]) + (" ..." if len(gloss_parts) > 28 else "")
+        ref_lbl = f"{book} {ch}:{v}"
+        if test == "OT":
+            eng_v = mt_to_eng_ref(book, ch, v)
+            if eng_v:
+                ref_lbl += f" [Eng {eng_v[0]}:{eng_v[1]}]"
+        if v_start <= v <= v_end:
+            out.append(f"- **>>> [ANCHOR] {ref_lbl}:** {line_text}")
+        else:
+            out.append(f"- **{ref_lbl}:** {line_text}")
+    return "\n".join(out)
+
+
+def query_pericope(conn: sqlite3.Connection, reference: str, testament: str = "all", context_window: int = 5) -> str:
+    spans = parse_references(reference)
+    win = context_window if context_window and context_window > 0 else 5
+    sections = []
+    for book, ch, v_start, v_end in spans:
+        sections.append(_format_pericope_window(conn, book, ch, v_start, v_end, window=win, testament=testament))
+    return "\n\n---\n\n".join(sections)
+
+
+def query_interlinear(conn: sqlite3.Connection, reference: str, testament: str = "all", context_window: int = 0) -> str:
     spans = parse_references(reference)
     compact = len(spans) > 1 or sum(max(1, min(20, v_e - v_s + 1)) for _, _, v_s, v_e in spans) > 3
     sections = []
     for book, ch, v_start, v_end in spans:
-        sections.append(_query_single_interlinear(conn, book, ch, v_start, v_end, testament, compact=compact))
+        block = _query_single_interlinear(conn, book, ch, v_start, v_end, testament, compact=compact)
+        if context_window and context_window > 0:
+            block += "\n\n" + _format_pericope_window(conn, book, ch, v_start, v_end, window=context_window, testament=testament)
+        sections.append(block)
     return "\n\n---\n\n".join(sections)
 
 
@@ -1021,6 +1083,7 @@ def sql_concordance_query(
     sql_query: str = "",
     testament: str = "all",
     limit: int = 25,
+    context_window: int = 0,
 ) -> str:
     conn = get_conn()
     try:
@@ -1028,7 +1091,11 @@ def sql_concordance_query(
         if m == "interlinear":
             if not reference.strip():
                 return "Error: mode='interlinear' requires a non-empty 'reference' (e.g. 'Gen 18:1-3; Eph 2:8-9')."
-            return query_interlinear(conn, reference, testament)
+            return query_interlinear(conn, reference, testament, context_window=context_window)
+        elif m == "pericope":
+            if not reference.strip():
+                return "Error: mode='pericope' requires a non-empty 'reference' (e.g. 'Rom 1:26-27; Lev 18:22')."
+            return query_pericope(conn, reference, testament, context_window=context_window or 5)
         elif m in ("lemma", "lxx_bridge", "dispersion"):
             if not lemma_id.strip():
                 return f"Error: mode='{m}' requires a non-empty 'lemma_id' (e.g. 'H4397,G32')."
@@ -1045,7 +1112,7 @@ def sql_concordance_query(
                 return "Error: mode='verify' requires 'claims' (e.g. 'Eph 2:8=χάρις; Eph 2:9=ἔργον')."
             return verify_claims(conn, claims_str)
         else:
-            return f"Unknown mode '{mode}'. Valid modes: 'interlinear', 'lemma', 'lxx_bridge', 'custom_sql', 'dispersion', 'verify'."
+            return f"Unknown mode '{mode}'. Valid modes: 'interlinear', 'pericope', 'lemma', 'lxx_bridge', 'custom_sql', 'dispersion', 'verify'."
     finally:
         conn.close()
 
@@ -1060,18 +1127,19 @@ if __name__ == "__main__":
     p_vec.add_argument("--n", type=int, default=8)
 
     p_sql = sub.add_parser("sql", help="SQL Concordance & Interlinear lookup")
-    p_sql.add_argument("--mode", type=str, required=True, choices=["interlinear", "lemma", "lxx_bridge", "custom_sql", "dispersion", "verify"])
+    p_sql.add_argument("--mode", type=str, required=True, choices=["interlinear", "pericope", "lemma", "lxx_bridge", "custom_sql", "dispersion", "verify"])
     p_sql.add_argument("--ref", type=str, default="")
     p_sql.add_argument("--lemma", type=str, default="")
     p_sql.add_argument("--query", type=str, default="")
     p_sql.add_argument("--claims", type=str, default="", help="For --mode verify: 'Luke 12:33=G4453; 2Cor 8:13=ἰσότης'")
     p_sql.add_argument("--testament", type=str, default="all")
     p_sql.add_argument("--limit", type=int, default=25)
+    p_sql.add_argument("--context", type=int, default=0, help="Surrounding ±N discourse verses (default 0 for interlinear, 5 for pericope)")
 
     args = parser.parse_args()
     if args.cmd == "vector":
         print(vector_concept_lookup(args.query, args.lang, args.n))
     elif args.cmd == "sql":
-        print(sql_concordance_query(args.mode, args.ref, args.lemma, args.claims or args.query, args.testament, args.limit))
+        print(sql_concordance_query(args.mode, args.ref, args.lemma, args.claims or args.query, args.testament, args.limit, args.context))
     else:
         parser.print_help()

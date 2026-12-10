@@ -5,8 +5,11 @@ import re
 import time
 import json
 import logging
-import shutil
+from logging.handlers import RotatingFileHandler
 import mimetypes
+import argparse
+import tempfile
+import shutil
 import subprocess
 import threading
 import urllib.request
@@ -17,7 +20,30 @@ from google import genai
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "brain_daemon.log")
+_root_logger = logging.getLogger()
+_root_logger.setLevel(logging.INFO)
+_formatter = logging.Formatter("%(asctime)s - %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+_file_handler = RotatingFileHandler(LOG_PATH, maxBytes=2_000_000, backupCount=2, encoding="utf-8")
+_file_handler.setFormatter(_formatter)
+_root_logger.handlers = [_file_handler]
+if sys.stderr.isatty():
+    _stream_handler = logging.StreamHandler()
+    _stream_handler.setFormatter(_formatter)
+    _root_logger.addHandler(_stream_handler)
+
+MODELS_TO_TRY = [
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+]
+
+
+def _is_daily_quota_error(err_str):
+    lower = err_str.lower()
+    return "perday" in lower or "per_day" in lower or "limit: 0" in lower
 
 AGENT0_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if os.path.exists(os.path.join(AGENT0_DIR, ".env")):
@@ -59,6 +85,28 @@ def extract_text_from_gdoc(gdoc_path):
         if not doc_id:
             logging.error(f"No doc_id found in {gdoc_path}")
             return None
+
+        gdrive_bin = shutil.which("gdrive")
+        if gdrive_bin:
+            tmp_fd, tmp_out = tempfile.mkstemp(suffix=".md")
+            os.close(tmp_fd)
+            try:
+                os.remove(tmp_out)
+                res = subprocess.run(
+                    [gdrive_bin, "readonly", "export", doc_id, tmp_out, "--format", "md"],
+                    capture_output=True, text=True, timeout=30
+                )
+                if res.returncode == 0 and os.path.exists(tmp_out):
+                    with open(tmp_out, "r", encoding="utf-8", errors="ignore") as tf:
+                        txt = tf.read().strip()
+                    if txt:
+                        return txt
+            finally:
+                if os.path.exists(tmp_out):
+                    try:
+                        os.remove(tmp_out)
+                    except Exception:
+                        pass
 
         token_file = os.path.join(GOOGLE_CREDS_DIR, f".oauth2.{email}.json")
         gauth_file = os.path.join(GOOGLE_CREDS_DIR, "gauth.json")
@@ -142,15 +190,15 @@ Given the note content below, return ONLY valid JSON (no markdown fences) with t
 Note content:
 {content[:2000]}
 """
-    for m in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash"]:
-        for attempt in range(3):
+    for m in MODELS_TO_TRY:
+        for attempt in range(2):
             try:
                 response = client.models.generate_content(
                     model=m,
                     contents=prompt,
                     config={"temperature": 0.2}
                 )
-                text = response.text.strip()
+                text = (response.text or "").strip()
                 if text.startswith("```"):
                     text = text.split("\n", 1)[1] if "\n" in text else text[3:]
                 if text.endswith("```"):
@@ -162,7 +210,12 @@ Note content:
                 return tags, summary, title
             except Exception as e:
                 err_str = str(e)
-                if "429" in err_str or "503" in err_str or "UNAVAILABLE" in err_str:
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                    if _is_daily_quota_error(err_str):
+                        logging.warning(f"Daily quota exhausted on {m}; failing over immediately.")
+                        break
+                    time.sleep(2)
+                elif "503" in err_str or "UNAVAILABLE" in err_str:
                     time.sleep(2)
                 else:
                     break
@@ -223,10 +276,9 @@ def process_file_with_gemini(filepath, mime_type):
                 "Do NOT wrap the output in markdown code fences. Output raw markdown."
             )
 
-        models_to_try = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash"]
         response = None
-        for m in models_to_try:
-            for attempt in range(3):
+        for m in MODELS_TO_TRY:
+            for attempt in range(2):
                 try:
                     response = client.models.generate_content(
                         model=m,
@@ -236,7 +288,12 @@ def process_file_with_gemini(filepath, mime_type):
                         break
                 except Exception as err:
                     err_str = str(err)
-                    if "429" in err_str or "503" in err_str or "UNAVAILABLE" in err_str:
+                    if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                        if _is_daily_quota_error(err_str):
+                            logging.warning(f"Daily quota exhausted on {m}; failing over immediately.")
+                            break
+                        time.sleep(2)
+                    elif "503" in err_str or "UNAVAILABLE" in err_str:
                         time.sleep(2)
                     else:
                         break
@@ -307,6 +364,9 @@ def process_inbox_file(filepath):
         elif lower_name.endswith(".wav"): mime_type = "audio/wav"
         elif lower_name.endswith(".aac"): mime_type = "audio/aac"
         elif lower_name.endswith(".ogg"): mime_type = "audio/ogg"
+        elif lower_name.endswith(".amr"): mime_type = "audio/amr"
+        elif lower_name.endswith(".webp"): mime_type = "image/webp"
+        elif lower_name.endswith(".heic"): mime_type = "image/heic"
         elif lower_name.endswith(".docx"): mime_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         elif lower_name.endswith(".pptx"): mime_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         elif lower_name.endswith(".pdf"): mime_type = "application/pdf"
@@ -348,15 +408,23 @@ def process_inbox_file(filepath):
     base_name = re.sub(r"\s+", " ", base_name).strip()
 
     verified_links = [f for f in similar_files if f in valid_filenames and f != base_name][:5]
-
-    summary_section = ""
-    if summary_bullets:
-        bullets_text = "\n".join([f"> - {b}" for b in summary_bullets])
-        summary_section = f"> [!NOTE] Executive Summary\n{bullets_text}\n\n"
-
-    frontmatter = f"---\ndate: {time.strftime('%Y-%m-%d')}\ntags:\n{tags_yaml}\n---\n\n"
     links_section = f"\n\n## Semantic Connections\n" + "\n".join([f"- [[{link}]]" for link in verified_links]) if verified_links else ""
-    final_content = frontmatter + summary_section + content + links_section
+
+    stripped_content = content.lstrip()
+    has_frontmatter = bool(re.match(r"^---\s*\n.*?\n---\s*(?:\n|$)", stripped_content, re.S))
+    if has_frontmatter:
+        final_content = stripped_content
+        if "## Semantic Connections" not in final_content and links_section:
+            final_content = final_content.rstrip() + links_section
+    else:
+        summary_section = ""
+        if summary_bullets and "> [!NOTE] Executive Summary" not in stripped_content:
+            bullets_text = "\n".join([f"> - {b}" for b in summary_bullets])
+            summary_section = f"> [!NOTE] Executive Summary\n{bullets_text}\n\n"
+        frontmatter = f"---\ndate: {time.strftime('%Y-%m-%d')}\ntags:\n{tags_yaml}\n---\n\n"
+        final_content = frontmatter + summary_section + stripped_content
+        if "## Semantic Connections" not in final_content and links_section:
+            final_content = final_content.rstrip() + links_section
 
     os.makedirs(PERMANENT_DIR, exist_ok=True)
     os.makedirs(ARCHIVE_DIR, exist_ok=True)
@@ -389,7 +457,7 @@ def process_class_folder_raw_files():
         if os.path.basename(root).startswith("1_"):
             course = os.path.basename(os.path.dirname(root))
             for f in files:
-                if not f.startswith(".") and f.lower().endswith((".pptx", ".pdf", ".docx", ".xlsx", ".csv", ".txt", ".md", ".jpg", ".jpeg", ".png")):
+                if not f.startswith(".") and not f.endswith(".tmp") and os.path.isfile(os.path.join(root, f)):
                     pending.append((course, f, os.path.join(root, f)))
 
     if not pending:

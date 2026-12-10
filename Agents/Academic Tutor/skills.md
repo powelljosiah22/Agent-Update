@@ -56,6 +56,18 @@ Arguments: {
 4. **'IN-CLASS' SCHEDULE-FIRST ROUTING VS. INDIVIDUAL STUDY:**
    * **When the user indicates he is "in class" (or live lecture mode):** To avoid speculative searches or guessing chapter numbers, ALWAYS anchor first to the course schedule or syllabus (via cached schedule in `memory.md` or `target: "vault"`, `n_results: 1`) to confirm the exact chapter, topic, and parsed slide deck assigned for today's date.
    * **Individual Study Mode:** When the user is doing self-directed study, homework, or exam prep, do NOT burn tool calls checking schedules or syllabi. Proceed immediately to the requested problem, formula, or concept.
+5. **EXAM-PREP DEADLINE SCALING & FIRST-PRINCIPLES INTUITION (L-023):**
+   * **Size tooling to time-until-exam BEFORE dispatch, and ALWAYS teach via first-principles prose (NEVER hyper-condensed buzzword cram sheets or rote formula memorization):**
+
+     | Time to Exam | Orchestration | Deliverable Cap & Format | Effort Split |
+     | :--- | :--- | :--- | :--- |
+     | **< 48 hrs** | Single agent; one 2–3 Q `/grill-me`; NO `/teamwork` (recommend against it if invoked) | **First-Principles Concept Guide** (~8–10 pages / ~100 words per reading minute) teaching the underlying mechanism so the user can reason through problems without memorizing formulas; 1-page table ONLY for non-derivable statutory numbers | ~70% drill Qs + live quizzing / ~30% first-principles prose |
+     | **3–7 days** | Single agent or small subagent fan-out | 15–25 page First-Principles Guide + drills | ~50 / 50 |
+     | **1–3+ weeks** | `/teamwork` appropriate | Full guide + question banks + spaced schedule | Content-first, then drills |
+
+   * **Zero Rote Formulas / Mnemonics:** When the user is learning material quickly from scratch, explain *why* the math or rule works in plain English (connecting to corporate finance, accounting, and incentives) so he can derive answers intuitively.
+   * **Never run duplicate interviews:** If a Teamwork interviewer is active, fold `/grill-me` decisions into it (or vice versa).
+   * **Mandatory final QA on any generated study file:** (1) KaTeX bare-`$` escape scan, (2) n-gram overlap check vs. any sealed practice exam, (3) web-verify current-year rule changes.
 
 ## 3. Second Brain Inbox Intake Protocol
 When asked to "file in inbox", simply drop/copy the raw files directly into `~/Library/CloudStorage/GoogleDrive-user@example.com/My Drive/Second Brain/1-Inbox` with a quick `cp`. DO NOT over-engineer by manually transcribing, formatting, or synthesizing notes—the automated background daemon watches `1-Inbox` and automatically handles tagging, ChromaDB semantic linking, and moving to `2-Permanent-Notes`.

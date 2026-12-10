@@ -66,15 +66,16 @@ def handle_tools_list(req_id):
                         "properties": {
                             "mode": {
                                 "type": "string",
-                                "enum": ["interlinear", "lemma", "lxx_bridge", "custom_sql", "dispersion", "verify"],
-                                "description": "'interlinear' (verse/range word-by-word table), 'lemma' (concordance + morph distribution for a root_lemma/Strong's ID), 'lxx_bridge' (traces Hebrew OT <-> Greek LXX translation equivalents), 'custom_sql' (raw read-only SELECT query), 'dispersion' (length-normalized canonical genre spread for a comma-separated lemma cluster in lemma_id), or 'verify' (claim ledger: pass 'Ref=lemma; Ref=lemma' in sql_query).",
+                                "enum": ["interlinear", "pericope", "lemma", "lxx_bridge", "custom_sql", "dispersion", "verify"],
+                                "description": "'interlinear' (verse/range word-by-word table; optional context_window for ±N surrounding verses), 'pericope' (compact surrounding discourse frame ±N verses around target reference), 'lemma' (concordance + morph distribution for a root_lemma/Strong's ID), 'lxx_bridge' (traces Hebrew OT <-> Greek LXX translation equivalents), 'custom_sql' (raw read-only SELECT query), 'dispersion' (length-normalized canonical genre spread for a comma-separated lemma cluster in lemma_id), or 'verify' (claim ledger: pass 'Ref=lemma; Ref=lemma' in claims/sql_query).",
                             },
-                            "reference": {"type": "string", "description": "For mode='interlinear': Scripture reference (e.g., 'Gen 1:1', 'Rom 3:21-25', 'Ps 23:1-3')."},
+                            "reference": {"type": "string", "description": "For mode='interlinear' or 'pericope': Scripture reference (e.g., 'Gen 1:1', 'Rom 1:26-27; Lev 18:22')."},
                             "lemma_id": {"type": "string", "description": "For mode='lemma' or 'lxx_bridge': root_lemma or Strong's ID (e.g., 'H2617', 'G1343', 'λόγος', 'πίστις')."},
                             "sql_query": {"type": "string", "description": "For mode='custom_sql': read-only SELECT. For mode='verify': claims like 'Luke 12:33=G4453; 2Cor 8:13=ἰσότης'."},
                             "claims": {"type": "string", "description": "For mode='verify': semicolon-separated claims like 'Luke 12:33=G4453; 2Cor 8:13=G2471; Eccl 5:18=H7980'."},
                             "testament": {"type": "string", "description": "Filter by testament: 'all', 'OT', 'NT', or 'LXX'. Default 'all'."},
                             "limit": {"type": "integer", "description": "Maximum concordance rows to return (default 25)."},
+                            "context_window": {"type": "integer", "description": "Optional ±N surrounding discourse verses in the same chapter (default 0 for interlinear, 5 for pericope; max 12)."},
                         },
                         "required": ["mode"],
                     },
@@ -102,7 +103,7 @@ def handle_tools_call(req_id, params):
             sql_query = args.get("claims") or args.get("sql_query") or args.get("query") or args.get("sql") or reference
             if mode == "dispersion" and not lemma_id and sql_query:
                 lemma_id = sql_query
-            elif mode == "interlinear" and not reference and sql_query:
+            elif mode in ("interlinear", "pericope") and not reference and sql_query:
                 reference = sql_query
             out = philology_engine.sql_concordance_query(
                 mode=mode,
@@ -111,6 +112,7 @@ def handle_tools_call(req_id, params):
                 sql_query=sql_query,
                 testament=args.get("testament") or "all",
                 limit=int(args.get("limit") or 25),
+                context_window=int(args.get("context_window") or args.get("context") or 0),
             )
         else:
             send_response({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}})

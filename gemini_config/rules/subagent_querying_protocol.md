@@ -78,3 +78,22 @@ When receiving subagent outputs:
 1. **Condense Noise:** Strip conversational preambles, greetings, and repetitive introductory framing.
 2. **Preserve Rigor:** Preserve 100% of the substantive core—original language words, morphological codes, citations, math tables, and counter-arguments.
 3. **Explicit Confidence Rating:** When presenting recommendations on Category B (prudential) decisions, assign an explicit confidence level (High / Moderate / Low Lean) and state the decisive trade-off clearly.
+
+---
+
+## 6. Subagent Model Routing Policy (Standing User Directive)
+
+Whenever invoking a subagent via `invoke_subagent`, treat the routing table below as an **explicit standing user directive** for the `Model` parameter (`inherit`, `flash_lite`, `flash`, `pro`) instead of blindly defaulting to `inherit`:
+
+| Subagent | Default `Model` Tier | Escalate / Override Rule |
+| :--- | :--- | :--- |
+| **`memory_manager`** | `flash` | Use `flash_lite` for simple line-cap/pruning checks. Never use `pro`. |
+| **`browser`** | `flash` | Keep `flash` (system default) unless the user explicitly asks for another model. |
+| **`biblical_philologist`** | `flash` | Deterministic 4-step SQLite/vector pipeline; use `inherit` only for multi-cluster synthesis. |
+| **`research`** | `flash` | Fast read-only codebase/file sweeps. |
+| **`academic_tutor`** | `inherit` | Pass `pro` for exam prep, `ECO_4400H` proofs, or tricky `ACG_3131` / `FIN_3105` edge cases. |
+| **`financial_coach`** | `inherit` | Use `flash` for routine balance/quote checks; pass `pro` for factor regressions, tax/rebalancing, or complex GAAP/CFP modeling. |
+| **`theology_philosophical_agent`** | `pro` | Always use `pro` for apologetics, steelmanning, and Category B ethical triage. |
+| **`knowledge_librarian_v2`** | `inherit` | Pass `pro` for Mode 3 multi-hop external primary-source dossiers. |
+
+* **Native Swarms (`swarm`):** When spawning `swarm` workers, pin routine execution/scraping workers to `gemini-4-hydrogen-medium`, balanced coding/analysis workers to `gemini-4-neon-medium`, and long-horizon codebase architecture workers to `gemini-4-carbon-medium` (or `high`).
